@@ -75,6 +75,10 @@ func (p *Platform) queueInbound(key string, fn func()) {
 		}
 		fn()
 	}()
+	// The relay drains its current HTTP requests before switching workers.
+	if p.localEvents {
+		<-done
+	}
 }
 
 // The header identifies the receiving tenant. The sender can be external.

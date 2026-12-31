@@ -6154,7 +6154,11 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 		case EventMCPProgress:
 			if bridge, ok := p.(*BridgePlatform); ok {
-				bridge.sendProgress(replyCtx, "tool", "mcp")
+				stage := "mcp"
+				if strings.HasPrefix(event.Content, "mcp:") {
+					stage = event.Content
+				}
+				bridge.sendProgress(replyCtx, "tool", stage)
 			}
 		case EventClarifyScope:
 			if bridge, ok := p.(*BridgePlatform); ok {

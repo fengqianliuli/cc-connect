@@ -157,6 +157,9 @@ type Platform struct {
 	privateDispatchMu          sync.Mutex
 	dispatchTails              map[string]chan struct{}
 	gatewayManaged             bool
+	relay                      func(context.Context, string, any) (*callback.CardActionTriggerResponse, error)
+	localEvents                bool
+	menuResponses              map[string]string
 	clarificationHandler       func(string, string, string, string, string) bool
 	allowFrom                  string
 	allowChat                  string
@@ -824,6 +827,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 		}
 	}
 
+	if p.localEvents {
+		return nil
+	}
+
 	// Register for shared WebSocket: multiple projects using the same app_id
 	// share a single WebSocket connection to avoid Feishu's server-side
 	// load-balancing which randomly routes messages across connections.
@@ -840,6 +847,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 
 	p.eventHandler = dispatcher.NewEventDispatcher("", p.encryptKey).
 		OnP2MessageReceiveV1(func(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
+			if p.relay != nil {
+				_, err := p.relay(ctx, "message", event)
+				return err
+			}
 			// Fan out to all platforms sharing this WebSocket connection.
 			// Each platform's onMessage applies its own allow_chat filter.
 			for _, sibling := range p.sharedGroup.allPlatforms() {
@@ -850,6 +861,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 			return nil
 		}).
 		OnP2MessageRecalledV1(func(ctx context.Context, event *larkim.P2MessageRecalledV1) error {
+			if p.relay != nil {
+				_, err := p.relay(ctx, "recall", event)
+				return err
+			}
 			for _, sibling := range p.sharedGroup.allPlatforms() {
 				if err := sibling.onMessageRecalled(ctx, event); err != nil {
 					slog.Error("shared ws: onMessageRecalled error", "err", err)
@@ -875,6 +890,9 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 			return nil // ignore reaction removal events (triggered by our own removeReaction)
 		}).
 		OnP2CardActionTrigger(func(ctx context.Context, event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+			if p.relay != nil {
+				return p.relay(ctx, "card", event)
+			}
 			// Fan out card actions: try each platform, return first non-nil response.
 			// Each platform's onCardAction checks allow_chat before processing.
 			for _, sibling := range p.sharedGroup.allPlatforms() {
@@ -889,6 +907,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 			return nil, nil
 		}).
 		OnP2BotMenuV6(func(ctx context.Context, event *larkapplication.P2BotMenuV6) error {
+			if p.relay != nil {
+				_, err := p.relay(ctx, "menu", event)
+				return err
+			}
 			for _, sibling := range p.sharedGroup.allPlatforms() {
 				if err := sibling.onBotMenu(event); err != nil {
 					slog.Error("shared ws: onBotMenu error", "err", err)
@@ -2472,7 +2494,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		// watermark (PR #1168) to drop the oldest image (issue #1395).
 		// We only coalesce plain image messages (no quoted context) because
 		// quoted images are usually a single image replying to a prior text.
-		if parentID == "" && !(p.gatewayManaged && strings.Contains(sessionKey, ":root:")) {
+		if !p.localEvents && parentID == "" && !(p.gatewayManaged && strings.Contains(sessionKey, ":root:")) {
 			p.bufferImage(sessionKey, &imageBatchEntry{
 				sessionKey:   sessionKey,
 				userID:       userID,
@@ -6666,6 +6688,15 @@ func isPostBotMention(userID, botOpenID string, mentions []*larkim.MentionEvent)
 // This allows users to configure menu items in the Feishu developer
 // console with event_key set to commands like "/help", "/status", etc.
 func (p *Platform) onBotMenu(event *larkapplication.P2BotMenuV6) error {
+	if p.gatewayManaged {
+		user, body := p.gatewayMenu(event)
+		if body == "" {
+			return nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		return p.Send(ctx, replyContext{chatID: user, receiveIDType: "open_id"}, body)
+	}
 	if p.privatePair || p.tenantOnly != "" {
 		return nil
 	}

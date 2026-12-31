@@ -1317,7 +1317,15 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 			active := ev.TurnID == s.currentTurn
 			s.stateMu.Unlock()
 			if active {
-				s.emit(core.Event{Type: core.EventMCPProgress})
+				var counts struct{ Progress, Total, RemainingSeconds *int64 }
+				content := ""
+				if json.Unmarshal(paramsRaw, &counts) == nil && counts.Progress != nil && counts.Total != nil && *counts.Progress >= 0 && *counts.Progress <= *counts.Total && *counts.Total > 0 && *counts.Total <= 1e9 {
+					content = fmt.Sprintf("mcp:%d/%d", *counts.Progress, *counts.Total)
+					if n := counts.RemainingSeconds; n != nil && *n > 0 && *n <= 86400 && *counts.Progress < *counts.Total {
+						content += fmt.Sprintf(":%d", *n)
+					}
+				}
+				s.emit(core.Event{Type: core.EventMCPProgress, Content: content})
 			}
 		}
 	case "item/agentMessage/delta":

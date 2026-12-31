@@ -59,3 +59,14 @@ func TestMCPProgressScope(t *testing.T) {
 		t.Fatal("raw progress exposed")
 	}
 }
+
+func TestStructuredProgress(t *testing.T) {
+	s := &appServerSession{ctx: t.Context(), events: make(chan core.Event, 8), mcpItems: map[string]string{"a": "turn"}, currentTurn: "turn"}
+	s.threadID.Store("t")
+	for data, want := range map[string]string{`"total":10,"progress":2,"remainingSeconds":5`: "mcp:2/10:5", `"total":2,"progress":3`: "", `"progress":1`: ""} {
+		s.handleNotification("item/mcpToolCall/progress", []byte(`{"threadId":"t","turnId":"turn","itemId":"a","message":"private",`+data+`}`))
+		if got := (<-s.events).Content; got != want {
+			t.Fatal(got)
+		}
+	}
+}

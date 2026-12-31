@@ -26,10 +26,14 @@ func (p *Platform) onClarification(ev *callback.CardActionTriggerEvent) *callbac
 	v := e.Action.Value
 	q, _ := v["question"].(string)
 	choice, _ := v["choice"].(string)
-	if v["action"] == "bsw_control" && v["revision"] == "2" && choice != "" {
+	unknown := false
+	if v["action"] == "bsw_control" && v["revision"] == "2" && choice != "" && q != "" {
 		q = "op:" + q
 	} else if v["action"] != "bsw_clarify" || v["revision"] != "1" || strings.HasPrefix(q, "op:") || q == "" || choice == "" {
-		return nil
+		if v["action"] != "bsw_control" && v["action"] != "bsw_clarify" {
+			return nil
+		}
+		unknown = true
 	}
 	user, chat, mid := e.Operator.OpenID, e.Context.OpenChatID, e.Context.OpenMessageID
 	if user == "" || chat == "" || mid == "" || !core.AllowList(p.allowFrom, user) || !core.AllowList(p.allowChat, chat) {
@@ -42,7 +46,7 @@ func (p *Platform) onClarification(ev *callback.CardActionTriggerEvent) *callbac
 		return nil
 	}
 	toast := &callback.Toast{Type: "info", Content: "问题已失效、已回答或不属于当前用户。"}
-	if p.clarificationHandler(chat, user, mid, q, choice) {
+	if !unknown && p.clarificationHandler != nil && p.clarificationHandler(chat, user, mid, q, choice) {
 		toast.Content = "已收到选择。"
 		if choice == "other" {
 			toast.Content = "请回复这张卡片，使用字段名=具体值。"
