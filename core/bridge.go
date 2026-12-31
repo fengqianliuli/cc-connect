@@ -25,6 +25,7 @@ import (
 // A single instance is created globally; each project engine receives a
 // lightweight BridgePlatform handle that delegates to this server.
 type BridgeServer struct {
+	receipts    *bridgeReceipts
 	port        int
 	token       string
 	path        string
@@ -110,17 +111,19 @@ type bridgeRegister struct {
 }
 
 type bridgeMessage struct {
-	Type       string            `json:"type"`
-	MsgID      string            `json:"msg_id"`
-	SessionKey string            `json:"session_key"`
-	UserID     string            `json:"user_id"`
-	UserName   string            `json:"user_name,omitempty"`
-	Content    string            `json:"content"`
-	ReplyCtx   string            `json:"reply_ctx"`
-	Project    string            `json:"project,omitempty"`
-	Images     []bridgeImageData `json:"images,omitempty"`
-	Files      []bridgeFileData  `json:"files,omitempty"`
-	Audio      *bridgeAudioData  `json:"audio,omitempty"`
+	ExtraContent string            `json:"extra_content,omitempty"`
+	RequestID    string            `json:"request_id,omitempty"`
+	Type         string            `json:"type"`
+	MsgID        string            `json:"msg_id"`
+	SessionKey   string            `json:"session_key"`
+	UserID       string            `json:"user_id"`
+	UserName     string            `json:"user_name,omitempty"`
+	Content      string            `json:"content"`
+	ReplyCtx     string            `json:"reply_ctx"`
+	Project      string            `json:"project,omitempty"`
+	Images       []bridgeImageData `json:"images,omitempty"`
+	Files        []bridgeFileData  `json:"files,omitempty"`
+	Audio        *bridgeAudioData  `json:"audio,omitempty"`
 }
 
 type bridgeCardAction struct {
@@ -216,6 +219,11 @@ func (bs *BridgeServer) RegisterEngine(projectName string, engine *Engine, bp *B
 
 // Start binds the HTTP/WebSocket endpoint before reporting success.
 func (bs *BridgeServer) Start() error {
+	return bs.StartOn("")
+}
+
+// StartOn binds the bridge to a specific host. Empty preserves the default.
+func (bs *BridgeServer) StartOn(host string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc(bs.path, bs.handleWS)
 
@@ -223,7 +231,7 @@ func (bs *BridgeServer) Start() error {
 	mux.HandleFunc("/bridge/sessions", bs.corsHTTP(bs.authHTTP(bs.handleSessions)))
 	mux.HandleFunc("/bridge/sessions/", bs.corsHTTP(bs.authHTTP(bs.handleSessionRoutes)))
 
-	addr := fmt.Sprintf(":%d", bs.port)
+	addr := net.JoinHostPort(host, fmt.Sprint(bs.port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		bs.stateMu.Lock()
@@ -867,7 +875,12 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 	bs.adapters[reg.Platform] = adapter
 	bs.mu.Unlock()
 
-	if err := writeJSON(conn, &adapter.writeMu, map[string]any{"type": "register_ack", "ok": true}); err != nil {
+	ack := map[string]any{"type": "register_ack", "ok": true}
+	if bs.receipts != nil {
+		ack["receipt_protocol"] = 1
+		ack["release_id"] = bs.receipts.release
+	}
+	if err := writeJSON(conn, &adapter.writeMu, ack); err != nil {
 		slog.Debug("bridge: write register ack failed", "error", err)
 		return
 	}
@@ -910,6 +923,8 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 		}
 
 		switch base.Type {
+		case "turn_status":
+			adapter.reportStatus(raw)
 		case "message":
 			adapter.handleMessage(raw)
 		case "card_action":
@@ -950,13 +965,14 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 	}
 
 	msg := &Message{
-		SessionKey: m.SessionKey,
-		Platform:   a.platform,
-		MessageID:  m.MsgID,
-		UserID:     m.UserID,
-		UserName:   m.UserName,
-		Content:    m.Content,
-		ReplyCtx:   newBridgeReplyCtx(a, m.SessionKey, m.ReplyCtx),
+		SessionKey:   m.SessionKey,
+		Platform:     a.platform,
+		MessageID:    m.MsgID,
+		UserID:       m.UserID,
+		UserName:     m.UserName,
+		Content:      m.Content,
+		ExtraContent: m.ExtraContent,
+		ReplyCtx:     newBridgeReplyCtx(a, m.SessionKey, m.ReplyCtx),
 	}
 
 	for _, img := range m.Images {
@@ -996,7 +1012,15 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 	)
 
 	if ref.platform.handler != nil {
+		if m.RequestID != "" {
+			if !a.beginRequest(m, msg) {
+				return
+			}
+		}
 		ref.platform.handler(ref.platform, msg)
+		if msg.onTurnEnd != nil && msg.OnAccepted != nil {
+			msg.onTurnEnd()
+		}
 	}
 }
 

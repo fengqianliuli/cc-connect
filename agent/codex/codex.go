@@ -79,6 +79,9 @@ func New(opts map[string]any) (core.Agent, error) {
 	appServerURL = normalizeAppServerURL(appServerURL)
 
 	var permissionProfile string
+	if mode == "readonly-unattended" && (backend != "app_server" || opts["permission_profile"] != nil) {
+		return nil, fmt.Errorf("codex: readonly-unattended requires app_server without a permission profile")
+	}
 	if raw, exists := opts["permission_profile"]; exists {
 		var ok bool
 		permissionProfile, ok = raw.(string)
@@ -195,6 +198,8 @@ func normalizeAppServerURL(raw string) string {
 
 func normalizeMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "readonly-unattended":
+		return "readonly-unattended"
 	case "auto-edit", "autoedit", "auto_edit", "edit":
 		return "auto-edit"
 	case "full-auto", "fullauto", "full_auto", "auto":

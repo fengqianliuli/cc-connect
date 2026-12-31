@@ -1460,3 +1460,22 @@ func TestAppServerListenURL(t *testing.T) {
 		}
 	}
 }
+
+func TestUnattendedReadOnly(t *testing.T) {
+	stdin := &lockedWriteCloser{}
+	s := &appServerSession{ctx: t.Context(), mode: "readonly-unattended", stdin: stdin, events: make(chan core.Event, 8), pendingApprovals: make(map[string]chan core.PermissionResult)}
+	s.threadID.Store("main")
+	params := s.threadRequestParams()
+	if params["sandbox"] != "read-only" || params["approvalPolicy"] != "never" {
+		t.Fatal(params)
+	}
+	if a, b := appServerModeSettings("suggest"); a != "on-request" || b != "read-only" {
+		t.Fatal(a, b)
+	}
+	for _, m := range []string{"item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval", "item/tool/requestUserInput"} {
+		s.handleServerRequest(serverRequestProbe(t, `"req"`, m, map[string]any{"threadId": "main"}))
+	}
+	if len(s.events) != 0 || len(s.pendingApprovals) != 0 || strings.Count(stdin.String(), `"decline"`) != 2 || !strings.Contains(stdin.String(), `"permissions":{}`) || !strings.Contains(stdin.String(), `"answers":{}`) {
+		t.Fatal(stdin.String())
+	}
+}

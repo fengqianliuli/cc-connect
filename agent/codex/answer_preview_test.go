@@ -1,0 +1,42 @@
+package codex
+
+import (
+	"github.com/chenhg5/cc-connect/core"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSafeAnswerPreview(t *testing.T) {
+	s := &appServerSession{ctx: t.Context(), mode: "readonly-unattended", events: make(chan core.Event, 8)}
+	s.threadID.Store("thread")
+	n := itemNotification{ThreadID: "thread", TurnID: "turn", Item: map[string]any{"type": "agentMessage", "id": "a", "phase": "commentary"}}
+	data := []byte(`{"threadId":"thread","turnId":"turn","itemId":"a","delta":"` + strings.Repeat("测", 40) + `"}`)
+	now := time.Now()
+	s.previewItem(n)
+	s.previewDelta(data, now)
+	if len(s.events) != 0 {
+		t.Fatal("commentary exposed")
+	}
+	n.Item["phase"] = nil
+	s.previewItem(n)
+	s.previewDelta(data, now)
+	if len(s.events) != 1 || strings.Contains((<-s.events).Content, "测") {
+		t.Fatal("unmarked text leaked")
+	}
+	n.Item["phase"] = "final_answer"
+	s.previewItem(n)
+	s.previewDelta([]byte(strings.Replace(string(data), "turn\",", "other\",", 1)), now)
+	if len(s.events) != 0 {
+		t.Fatal("foreign turn")
+	}
+	s.previewDelta(data, now)
+	s.previewDelta(data, now)
+	if len(s.events) != 1 || strings.Count((<-s.events).Content, "测") != 40 {
+		t.Fatal("preview not throttled")
+	}
+	s.previewDelta(data, now.Add(2*time.Second))
+	if len(s.events) != 1 || strings.Count((<-s.events).Content, "测") != 120 {
+		t.Fatal("lost delta")
+	}
+}

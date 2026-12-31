@@ -4313,6 +4313,9 @@ func (e *Engine) processInteractiveMessage(p Platform, msg *Message, session *Se
 // lockGen is the generation returned by the TryLock that acquired this turn's
 // busy lock; it must be passed to every session.Unlock of this turn (custom 2026-09-12).
 func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session *Session, agent Agent, sessions *SessionManager, interactiveKey string, workspaceDir string, ccSessionKey string, lockGen uint64) {
+	if msg.onTurnEnd != nil {
+		defer msg.onTurnEnd()
+	}
 	// session.Unlock() is NOT deferred here — it is called explicitly in
 	// the drain loop below while holding state.mu to close the race window
 	// between "queue is empty" and "session unlocked". A deferred fallback
@@ -6149,6 +6152,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			lastRichCardUpdate = time.Time{}
 			lastRichCardLen = 0
 
+		case EventAnswerPreview:
+			if bridge, ok := p.(*BridgePlatform); ok {
+				bridge.sendProgress(replyCtx, "preview", event.Content)
+			}
 		case EventThinking:
 			if isEllipsisOnly(event.Content) {
 				break
@@ -6244,6 +6251,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			}
 
 		case EventToolUse:
+			if bridge, ok := p.(*BridgePlatform); ok {
+				bridge.reportStage(replyCtx, "lookup")
+			}
 			toolCount++
 			if hasRichCard {
 				// When tool messages are suppressed, skip card updates on tool events.
@@ -6385,6 +6395,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			}
 
 		case EventToolResult:
+			if bridge, ok := p.(*BridgePlatform); ok {
+				bridge.reportStage(replyCtx, "synthesis")
+			}
 			if e.display.ToolMessages {
 				result := strings.TrimSpace(event.ToolResult)
 				if result == "" {
@@ -9183,7 +9196,15 @@ func (e *Engine) buildClaudeStatusLineFooter(agent Agent, session AgentSession, 
 // which case caller should bail). sendFn is the workspace-aware send closure
 // (so the helper picks up workspace transforms like path remapping).
 func sendChunksWithStatusFooter(ctx context.Context, p Platform, replyCtx any, body, statusFooter string, sendFn func(Platform, any, string) error) bool {
-	chunks := SplitMessageCodeFenceAware(body, maxPlatformMessageLen)
+	limit := maxPlatformMessageLen
+	if bridge, ok := p.(*BridgePlatform); ok {
+		if rc, ok := replyCtx.(*bridgeReplyCtx); ok {
+			if a := bridge.server.getAdapter(rc.Platform); a != nil && a.capabilities["page_markdown"] {
+				limit = 100000
+			}
+		}
+	}
+	chunks := SplitMessageCodeFenceAware(body, limit)
 	for i, chunk := range chunks {
 		isLast := i == len(chunks)-1
 		if isLast && statusFooter != "" {

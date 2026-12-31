@@ -325,7 +325,7 @@ func newCardkitStubPlatform(t *testing.T) (*Platform, *cardkitStub) {
 			writeJSON(t, w, map[string]any{"code": 0, "msg": "ok", "expire": 7200, "tenant_access_token": "t-test"})
 		case r.URL.Path == "/open-apis/cardkit/v1/cards" && r.Method == http.MethodPost:
 			writeJSON(t, w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"card_id": "card_1"}})
-		case r.URL.Path == "/open-apis/im/v1/messages" && r.Method == http.MethodPost:
+		case (r.URL.Path == "/open-apis/im/v1/messages" || r.URL.Path == "/open-apis/im/v1/messages/om_request/reply") && r.Method == http.MethodPost:
 			writeJSON(t, w, map[string]any{"code": 0, "msg": "ok", "data": map[string]any{"message_id": "om_progress"}})
 		case strings.HasSuffix(r.URL.Path, "/batch_update"):
 			w.WriteHeader(next[0])

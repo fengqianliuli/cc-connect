@@ -1103,13 +1103,22 @@ func main() {
 			slog.Error("bridge: failed to create server - token is required (or set insecure=true for local dev)")
 			os.Exit(1)
 		}
+		if cfg.Bridge.Only && cfg.Bridge.Release != "" {
+			if err := bridgeSrv.EnableReceipts(filepath.Join(cfg.DataDir, "bridge-receipts"), cfg.Bridge.Release); err != nil {
+				slog.Error("bridge: receipt storage unavailable", "error", err)
+				os.Exit(1)
+			}
+		}
 		for i, e := range engines {
 			bp := bridgeSrv.NewPlatform(cfg.Projects[i].Name)
 			bridgeSrv.RegisterEngine(cfg.Projects[i].Name, e, bp)
 			e.AddPlatform(bp)
 		}
-		if err := bridgeSrv.Start(); err != nil {
+		if err := bridgeSrv.StartOn(cfg.Bridge.Listen); err != nil {
 			slog.Error("bridge: failed to start server", "addr", fmt.Sprintf(":%d", port), "error", err)
+			if cfg.Bridge.Only {
+				os.Exit(1)
+			}
 		}
 	}
 

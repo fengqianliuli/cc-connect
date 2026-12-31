@@ -152,6 +152,11 @@ type Platform struct {
 	reactionEmoji              string
 	ackEmoji                   string
 	doneEmoji                  string
+	privatePair                bool
+	tenantOnly                 string
+	privateDispatchMu          sync.Mutex
+	dispatchTails              map[string]chan struct{}
+	gatewayManaged             bool
 	allowFrom                  string
 	allowChat                  string
 	groupOnly                  bool
@@ -466,6 +471,9 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	if doneEmoji == "none" {
 		doneEmoji = ""
 	}
+	tenantOnly, _ := opts["tenant_only"].(string)
+	privatePair, _ := opts["private_pair"].(bool)
+	managed, _ := opts["gateway_managed"].(bool)
 	allowFrom, _ := opts["allow_from"].(string)
 	core.CheckAllowFrom(name, allowFrom)
 	allowChat, _ := opts["allow_chat"].(string)
@@ -633,16 +641,17 @@ func newPlatform(name, domain string, opts map[string]any) (core.Platform, error
 	}
 
 	base := &Platform{
-		platformName:               name,
-		domain:                     domain,
-		appID:                      appID,
-		appSecret:                  appSecret,
-		progressStyle:              progressStyle,
-		useInteractiveCard:         useInteractiveCard,
-		streamingConfig:            streamingConfig,
-		reactionEmoji:              reactionEmoji,
-		ackEmoji:                   ackEmoji,
-		doneEmoji:                  doneEmoji,
+		platformName:       name,
+		domain:             domain,
+		appID:              appID,
+		appSecret:          appSecret,
+		progressStyle:      progressStyle,
+		useInteractiveCard: useInteractiveCard,
+		streamingConfig:    streamingConfig,
+		reactionEmoji:      reactionEmoji,
+		ackEmoji:           ackEmoji,
+		doneEmoji:          doneEmoji,
+		privatePair:        privatePair, gatewayManaged: managed, tenantOnly: tenantOnly,
 		allowFrom:                  allowFrom,
 		allowChat:                  allowChat,
 		groupOnly:                  groupOnly,
@@ -1050,6 +1059,9 @@ func (p *Platform) webhookHandler(w http.ResponseWriter, r *http.Request) {
 //   - act:/xxx   — execute an action, then render and update the card in-place
 //   - cmd:/xxx   — legacy: dispatch as a user command (sends a new message)
 func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+	if p.privatePair || p.tenantOnly != "" {
+		return nil, nil
+	}
 	if event.Event == nil || event.Event.Action == nil {
 		return nil, nil
 	}
@@ -1801,6 +1813,9 @@ func (p *Platform) onMessageRecalled(_ context.Context, event *larkim.P2MessageR
 		slog.Debug(p.tag()+": recall event without message id", "chat_id", chatID)
 		return nil
 	}
+	if p.privatePair && chatID != p.allowChat {
+		return nil
+	}
 	if chatID != "" && !core.AllowList(p.allowChat, chatID) {
 		slog.Debug(p.tag()+": recall event from unauthorized chat", "chat_id", chatID, "message_id", messageID)
 		return nil
@@ -2035,6 +2050,9 @@ func (p *Platform) isGroupHistoryNewCommand(msgType, content string, mentions []
 }
 
 func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceiveV1) error {
+	if event == nil || event.Event == nil || event.Event.Message == nil || event.Event.Sender == nil {
+		return nil
+	}
 	msg := event.Event.Message
 	sender := event.Event.Sender
 
@@ -2048,6 +2066,17 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		chatID = *msg.ChatId
 	}
 	userID := userIDFromEvent(sender.SenderId)
+	// Check the actual sender, not just the tenant of the event subscription.
+	if p.tenantOnly != "" && !p.acceptTenantSender(event.EventV2Base.TenantKey(), stringValue(sender.TenantKey), stringValue(sender.SenderType), stringValue(msg.ChatType), chatID, userID) {
+		return nil
+	}
+	// Drop excluded traffic before dedup, media handling and unauthorized replies.
+	if p.gatewayManaged && (!core.AllowList(p.allowChat, chatID) || !core.AllowList(p.allowFrom, userID)) {
+		return nil
+	}
+	if p.privatePair && !p.acceptPrivatePair(stringValue(msg.ChatType), chatID, userID, stringValue(sender.SenderType)) {
+		return nil
+	}
 	senderType := ""
 	if sender.SenderType != nil {
 		senderType = *sender.SenderType
@@ -2289,7 +2318,16 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	// blocked by IO-heavy operations (image/audio download, handler HTTP calls).
 	// The dedup and old-message checks above remain synchronous to guarantee
 	// correctness before spawning the goroutine.
-	go p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, rctx, parentID, createTimeMs, groupHistoryCtx, staged)
+	group := chatType == "group"
+	if p.tenantOnly != "" && group && !botMentioned {
+		return nil
+	}
+	p.queueInbound(sessionKey, func() {
+		if p.tenantOnly != "" && group && !p.internalGroup(chatID) {
+			return
+		}
+		p.dispatchMessageWithHistory(ctx, msgType, content, mentions, messageID, sessionKey, userID, chatID, rctx, parentID, createTimeMs, groupHistoryCtx, staged)
+	})
 
 	return nil
 }
@@ -2376,7 +2414,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		// then do we actually fetch the bytes — never eagerly. Quote
 		// without mention, or an ordinary un-quoted message, results in
 		// zero file-resource API calls.
-		approvedFileMetas := p.filterQuotedFilesForUser(quoted.files, mentions, userID)
+		approvedFileMetas := p.filterQuotedFiles(quoted.files, mentions, userID, !strings.Contains(sessionKey, ":root:") && p.gatewayManaged)
 		quotedFiles := p.downloadQuotedFiles(ctx, approvedFileMetas)
 		if text == "" && historyText == "" && quoted.text == "" && len(quoted.images) == 0 && len(quotedFiles) == 0 &&
 			len(stagedImages) == 0 && len(stagedFiles) == 0 {
@@ -2423,7 +2461,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		// watermark (PR #1168) to drop the oldest image (issue #1395).
 		// We only coalesce plain image messages (no quoted context) because
 		// quoted images are usually a single image replying to a prior text.
-		if parentID == "" {
+		if parentID == "" && !(p.gatewayManaged && strings.Contains(sessionKey, ":root:")) {
 			p.bufferImage(sessionKey, &imageBatchEntry{
 				sessionKey:   sessionKey,
 				userID:       userID,
@@ -2494,7 +2532,7 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		textParts, images := p.extractPostParts(messageID, post, mentions...)
 		files, notices := p.downloadPostFiles(messageID, post.Files, strings.Join(textParts, "\n"))
 		textParts = append(textParts, notices...)
-		files = append(files, p.downloadQuotedFiles(ctx, p.filterQuotedFilesForUser(quoted.files, mentions, userID))...)
+		files = append(files, p.downloadQuotedFiles(ctx, p.filterQuotedFiles(quoted.files, mentions, userID, !strings.Contains(sessionKey, ":root:") && p.gatewayManaged))...)
 		text := stripMentions(strings.Join(textParts, "\n"), mentions, p.getBotOpenID())
 		images = append(images, stagedImages...)
 		files = append(files, stagedFiles...)
@@ -4641,10 +4679,14 @@ func isBotMentioned(mentions []*larkim.MentionEvent, botOpenID string) bool {
 // to call downloadQuotedFiles once to actually fetch the bytes, so that
 // downloads happen strictly *after* both gates have been satisfied.
 func (p *Platform) filterQuotedFilesForUser(metas []quotedFileMeta, mentions []*larkim.MentionEvent, userID string) []quotedFileMeta {
+	return p.filterQuotedFiles(metas, mentions, userID, p.privatePair && userID == p.allowFrom)
+}
+func (p *Platform) filterQuotedFiles(metas []quotedFileMeta, mentions []*larkim.MentionEvent, userID string, direct bool) []quotedFileMeta {
 	if len(metas) == 0 || userID == "" {
 		return nil
 	}
-	if !isBotMentioned(mentions, p.getBotOpenID()) {
+	// A verified one-to-one conversation directly addresses this bot.
+	if !direct && !isBotMentioned(mentions, p.getBotOpenID()) {
 		return nil
 	}
 	var kept []quotedFileMeta
@@ -6613,6 +6655,9 @@ func isPostBotMention(userID, botOpenID string, mentions []*larkim.MentionEvent)
 // This allows users to configure menu items in the Feishu developer
 // console with event_key set to commands like "/help", "/status", etc.
 func (p *Platform) onBotMenu(event *larkapplication.P2BotMenuV6) error {
+	if p.privatePair || p.tenantOnly != "" {
+		return nil
+	}
 	if event == nil || event.Event == nil || event.Event.EventKey == nil {
 		return nil
 	}

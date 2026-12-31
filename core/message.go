@@ -405,6 +405,7 @@ type LocationAttachment struct {
 
 // Message represents a unified incoming message from any platform.
 type Message struct {
+	onTurnEnd    func() // Optional serialized transport callback for a foreground turn.
 	SessionKey   string // unique key for user context, e.g. "feishu:{chatID}:{userID}"
 	Platform     string
 	MessageID    string // platform message ID for tracing
@@ -469,8 +470,9 @@ const (
 	EventError             EventType = "error"              // error occurred
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventUserInputRequest  EventType = "user_input_request" // non-blocking question; answer is a user message
-	EventThinking          EventType = "thinking"           // thinking/processing status
-	EventModelSwitch       EventType = "model_switch"       // agent CLI moved the turn to another model on its own (see ModelSwitch)
+	EventAnswerPreview     EventType = "answer_preview"
+	EventThinking          EventType = "thinking"     // thinking/processing status
+	EventModelSwitch       EventType = "model_switch" // agent CLI moved the turn to another model on its own (see ModelSwitch)
 )
 
 // ModelSwitch describes a model change the agent CLI made without being asked

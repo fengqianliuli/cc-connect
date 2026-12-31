@@ -156,6 +156,7 @@ type appServerRequestUserInputAnswer struct {
 
 // appServerSession owns the stdio JSON-RPC transport and the active thread state.
 type appServerSession struct {
+	preview           answerPreview
 	cliBin            string
 	cliExtraArgs      []string
 	url               string
@@ -375,7 +376,7 @@ func (s *appServerSession) initialize() error {
 			"experimentalApi": true,
 			"optOutNotificationMethods": []string{
 				"command/exec/outputDelta",
-				"item/agentMessage/delta",
+
 				"item/plan/delta",
 				"item/fileChange/outputDelta",
 				"item/reasoning/summaryTextDelta",
@@ -384,6 +385,10 @@ func (s *appServerSession) initialize() error {
 		},
 	}
 
+	if s.mode != "readonly-unattended" {
+		caps := params["capabilities"].(map[string]any)
+		caps["optOutNotificationMethods"] = append(caps["optOutNotificationMethods"].([]string), "item/agentMessage/delta")
+	}
 	var resp initResponse
 	if err := s.request("initialize", params, &resp); err != nil {
 		return fmt.Errorf("codex app-server initialize: %w", err)
@@ -472,6 +477,8 @@ func (s *appServerSession) threadRequestParams() map[string]any {
 
 func appServerModeSettings(mode string) (approval string, sandbox string) {
 	switch normalizeMode(mode) {
+	case "readonly-unattended":
+		return "never", "read-only"
 	case "auto-edit", "full-auto":
 		return "never", "workspace-write"
 	case "yolo":
@@ -707,7 +714,7 @@ func (s *appServerSession) handleServerRequest(probe map[string]json.RawMessage)
 		return
 	}
 	params := probe["params"]
-	if s.rejectForeignServerRequest(rawID, method, params) {
+	if s.rejectInteractiveRequest(rawID, method, params) {
 		return
 	}
 
@@ -728,9 +735,9 @@ func (s *appServerSession) handleServerRequest(probe map[string]json.RawMessage)
 	}
 }
 
-// rejectForeignServerRequest answers child-thread requests without forwarding
-// their permissions or questions to the parent conversation.
-func (s *appServerSession) rejectForeignServerRequest(rawID json.RawMessage, method string, paramsRaw json.RawMessage) bool {
+// Reject foreign requests and interactive prompts on unattended sessions.
+// Business questions must use a normal reply so the next turn can run.
+func (s *appServerSession) rejectInteractiveRequest(rawID json.RawMessage, method string, paramsRaw json.RawMessage) bool {
 	switch method {
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
 		"item/permissions/requestApproval", "item/tool/requestUserInput", "item/tool/call":
@@ -741,7 +748,7 @@ func (s *appServerSession) rejectForeignServerRequest(rawID json.RawMessage, met
 		ThreadID string `json:"threadId"`
 		TurnID   string `json:"turnId"`
 	}
-	if err := json.Unmarshal(paramsRaw, &ids); err != nil || s.acceptsTurnNotification(method, ids.ThreadID, ids.TurnID) {
+	if s.mode != "readonly-unattended" && (json.Unmarshal(paramsRaw, &ids) != nil || s.acceptsTurnNotification(method, ids.ThreadID, ids.TurnID)) {
 		return false
 	}
 
@@ -1298,7 +1305,10 @@ func (s *appServerSession) handleResponse(resp rpcResponseEnvelope) {
 
 func (s *appServerSession) handleNotification(method string, paramsRaw json.RawMessage) {
 	switch method {
+	case "item/agentMessage/delta":
+		s.previewDelta(paramsRaw, time.Now())
 	case "turn/started":
+		s.preview = answerPreview{}
 		var notif turnNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsThreadNotification(method, notif.ThreadID) {
 			s.stateMu.Lock()
@@ -1311,16 +1321,21 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 	case "item/started":
 		var notif itemNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsTurnNotification(method, notif.ThreadID, notif.TurnID) {
+			s.previewItem(notif)
 			s.handleItemStarted(notif.Item)
 		}
 
 	case "item/completed":
 		var notif itemNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsTurnNotification(method, notif.ThreadID, notif.TurnID) {
+			if notif.Item["id"] == s.preview.item {
+				s.preview = answerPreview{}
+			}
 			s.handleItemCompleted(notif.Item)
 		}
 
 	case "turn/completed":
+		s.preview = answerPreview{}
 		var notif turnNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsTurnNotification(method, notif.ThreadID, notif.Turn.ID) {
 			if strings.EqualFold(strings.TrimSpace(notif.Turn.Status), "failed") || notif.Turn.Error != nil {

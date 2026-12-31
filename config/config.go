@@ -171,6 +171,9 @@ type WebhookConfig struct {
 
 // BridgeConfig controls the WebSocket bridge for external platform adapters.
 type BridgeConfig struct {
+	Release     string   `toml:"release,omitempty"`
+	Only        bool     `toml:"only,omitempty"`
+	Listen      string   `toml:"listen,omitempty"`
 	Enabled     *bool    `toml:"enabled"`                // default false
 	Port        int      `toml:"port,omitempty"`         // listen port; default 9810
 	Token       string   `toml:"token,omitempty"`        // shared secret for authentication; required unless insecure=true
@@ -1101,6 +1104,21 @@ func (c *Config) validate() error {
 }
 
 func (c *Config) validateInternal(permissive bool) error {
+	if c.Bridge.Only {
+		b := &c.Bridge
+		if b.Enabled == nil || !*b.Enabled || (b.Insecure != nil && *b.Insecure) || strings.TrimSpace(b.Token) == "" || strings.Contains(b.Token, "${") {
+			return fmt.Errorf("config: bridge.only requires an enabled authenticated bridge")
+		}
+		if b.Listen == "" {
+			b.Listen = "127.0.0.1"
+		}
+		if b.Listen != "127.0.0.1" && b.Listen != "::1" {
+			return fmt.Errorf("config: bridge.only requires a loopback listen address")
+		}
+		if b.Port < 0 || b.Port > 65535 {
+			return fmt.Errorf("config: invalid bridge port")
+		}
+	}
 	if err := validateDisplayConfig("display", &c.Display); err != nil {
 		return err
 	}
@@ -1133,7 +1151,10 @@ func (c *Config) validateInternal(permissive bool) error {
 		if proj.Agent.Type == "" {
 			return fmt.Errorf("config: %s.agent.type is required", prefix)
 		}
-		if len(proj.Platforms) == 0 && !permissive {
+		if c.Bridge.Only && len(proj.Platforms) > 0 {
+			return fmt.Errorf("config: bridge.only excludes configured platforms")
+		}
+		if len(proj.Platforms) == 0 && !permissive && !c.Bridge.Only {
 			return fmt.Errorf("config: %s needs at least one [[projects.platforms]]", prefix)
 		}
 		for j, p := range proj.Platforms {
