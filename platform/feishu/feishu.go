@@ -126,6 +126,8 @@ func init() {
 }
 
 type replyContext struct {
+	groupMention     bool
+	threadID         string
 	messageID        string
 	chatID           string
 	sessionKey       string
@@ -2316,6 +2318,8 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 	}
 
 	rctx := replyContext{messageID: messageID, chatID: chatID, sessionKey: sessionKey}
+	rctx.groupMention = p.gatewayManaged && p.tenantOnly != "" && chatType == "group" && botMentioned && (msgType == "text" || msgType == "post")
+	rctx.threadID = stringValue(msg.ThreadId)
 	var groupHistoryCtx groupHistoryContext
 	if p.groupChatHistoryShare && chatType == "group" && !groupReplyAllForChat && botOpenID != "" && triggered {
 		scope := p.groupHistoryScope(msg, chatID)
@@ -2405,6 +2409,10 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 	// agent, so bootstrap its context from the parent/root reply chain once.
 	var quoted quotedMessage
 	if parentID != "" && (!p.threadIsolation || !isThreadSessionKey(sessionKey) || rctx.bootstrapThread) {
+		if rctx.groupMention {
+			// The gateway verifies sender, scope and resource budget before fetching media.
+			ctx = context.WithValue(ctx, groupQuoteTextOnly{}, true)
+		}
 		quoted = p.fetchQuotedMessage(ctx, parentID)
 	}
 	historyText := p.formatGroupHistory(groupHistoryCtx)
@@ -3250,6 +3258,9 @@ func (p *Platform) fetchSingleMessage(ctx context.Context, messageID string) *ch
 		}
 	}
 
+	if ctx.Value(groupQuoteTextOnly{}) == true && item.MsgType != "text" && item.MsgType != "interactive" && item.MsgType != "post" {
+		return nil
+	}
 	content := item.Body.Content
 	// merge_forward body is a fixed placeholder ("Merged and Forwarded Message");
 	// real content lives in sub-messages and must be fetched separately.
@@ -3273,6 +3284,14 @@ func (p *Platform) fetchSingleMessage(ctx context.Context, messageID string) *ch
 		post := p.parsePostBody(content)
 		if post == nil {
 			post = &postLang{}
+		}
+		if ctx.Value(groupQuoteTextOnly{}) == true {
+			post.Files = nil
+			for _, row := range post.Content {
+				for i := range row {
+					row[i].ImageKey = ""
+				}
+			}
 		}
 		textParts, postImages := p.extractPostParts(messageID, post)
 		text = replaceMentions(strings.Join(textParts, "\n"), item.Mentions)

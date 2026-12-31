@@ -72,3 +72,46 @@ func (p *Platform) DispatchGatewayEvent(ctx context.Context, kind string, data [
 	}
 	return nil, errors.New("unsupported gateway event")
 }
+
+type groupQuoteTextOnly struct{}
+
+// GatewayMention returns the original thread ID only for a verified group mention.
+// A top-level group message has its own session key but no thread ID.
+func GatewayMention(msg *core.Message) (string, bool) {
+	rc, ok := msg.ReplyCtx.(replyContext)
+	return rc.threadID, ok && rc.groupMention && rc.sessionKey == msg.SessionKey && rc.messageID == msg.MessageID
+}
+
+func (p *Platform) GatewayParent(ctx context.Context, id string) (*im.Message, error) {
+	r, e := p.client.Im.V1.Message.Get(ctx, im.NewGetMessageReqBuilder().MessageId(id).Build())
+	if e != nil || r == nil || !r.Success() || r.Data == nil {
+		return nil, errors.New("cannot read parent")
+	}
+	for _, m := range r.Data.Items {
+		if m != nil && stringValue(m.MessageId) == id {
+			return m, nil
+		}
+	}
+	return nil, errors.New("parent missing")
+}
+
+func (p *Platform) GatewayHistory(ctx context.Context, req *im.ListMessageReq) (*im.ListMessageRespData, error) {
+	r, e := p.client.Im.V1.Message.List(ctx, req)
+	if e != nil || r == nil || !r.Success() || r.Data == nil {
+		return nil, errors.New("cannot read attachment history")
+	}
+	return r.Data, nil
+}
+
+// Bound each transfer by the remaining aggregate budget without mutating the shared client.
+func (p *Platform) GatewayResource(ctx context.Context, id, key, kind string, remaining int) ([]byte, error) {
+	if remaining <= 0 || p.isMessageRecalled(id) || !canStageAttachment(kind) || kind == "media" || !strings.HasPrefix(id, "om_") || key == "" || strings.ContainsAny(key+id, "/?#%\\") {
+		return nil, errors.New("invalid or recalled attachment")
+	}
+	reader := &Platform{platformName: p.platformName, domain: p.domain, resourceDownloadHTTP: p.resourceDownloadHTTP, resourceChunkSize: p.resourceChunkSize, resourceMaxBytes: int64(remaining), fetchResourceToken: p.fetchResourceTokenOrDefault}
+	data, err := reader.downloadResourceChunked(ctx, id, key, kind)
+	if p.isMessageRecalled(id) {
+		return nil, errors.New("attachment recalled")
+	}
+	return data, err
+}
