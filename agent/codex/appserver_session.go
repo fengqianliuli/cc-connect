@@ -1505,6 +1505,13 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 	case "mcpToolCall":
 		tool, _ := item["tool"].(string)
 		status, _ := item["status"].(string)
+		if item["server"] == "bsw_clarify" && tool == "clarify_scope" && status == "completed" && item["error"] == nil {
+			args, _ := item["arguments"].(map[string]any)
+			field, _ := args["field"].(string)
+			if field != "" && len(field) <= 32 {
+				s.emit(core.Event{Type: core.EventClarifyScope, Content: field})
+			}
+		}
 		result := appServerJSON(item["result"])
 		if errText := appServerJSON(item["error"]); strings.TrimSpace(errText) != "" && result == "" {
 			result = errText

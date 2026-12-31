@@ -119,3 +119,18 @@ func (bp *BridgePlatform) sendProgress(target any, stage, content string) {
 		slog.Warn("bridge: progress unavailable")
 	}
 }
+
+// A field hint can only select a gateway-defined question. It grants no tool permissions.
+func (bp *BridgePlatform) sendClarification(target any, field string) {
+	rc, ok := target.(*bridgeReplyCtx)
+	if !ok || rc == nil || rc.ReplyCtx == "" {
+		return
+	}
+	a := bp.server.getAdapter(rc.Platform)
+	if a == nil || !a.capabilities["clarification_v1"] {
+		return
+	}
+	if err := bp.server.sendToAdapter(rc.Platform, map[string]any{"type": "clarification_requested", "session_key": rc.SessionKey, "reply_ctx": rc.ReplyCtx, "field": field}); err != nil {
+		slog.Warn("bridge: clarification unavailable")
+	}
+}

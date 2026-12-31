@@ -6152,6 +6152,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			lastRichCardUpdate = time.Time{}
 			lastRichCardLen = 0
 
+		case EventClarifyScope:
+			if bridge, ok := p.(*BridgePlatform); ok {
+				bridge.sendClarification(replyCtx, event.Content)
+			}
 		case EventAnswerPreview:
 			if bridge, ok := p.(*BridgePlatform); ok {
 				bridge.sendProgress(replyCtx, "preview", event.Content)

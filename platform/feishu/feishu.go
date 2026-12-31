@@ -157,6 +157,7 @@ type Platform struct {
 	privateDispatchMu          sync.Mutex
 	dispatchTails              map[string]chan struct{}
 	gatewayManaged             bool
+	clarificationHandler       func(string, string, string, string, string) bool
 	allowFrom                  string
 	allowChat                  string
 	groupOnly                  bool
@@ -1059,6 +1060,9 @@ func (p *Platform) webhookHandler(w http.ResponseWriter, r *http.Request) {
 //   - act:/xxx   — execute an action, then render and update the card in-place
 //   - cmd:/xxx   — legacy: dispatch as a user command (sends a new message)
 func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+	if p.gatewayManaged && p.clarificationHandler != nil {
+		return p.onClarification(event), nil
+	}
 	if p.privatePair || p.tenantOnly != "" {
 		return nil, nil
 	}
@@ -2391,6 +2395,9 @@ func (p *Platform) dispatchMessageWithHistory(ctx context.Context, msgType, cont
 		quotedExtra = joinFeishuExtraContent(quotedExtra, strings.Join(stagedNotes, "\n"))
 	}
 	dispatchCore := func(msg *core.Message) {
+		if p.gatewayManaged {
+			msg.ParentMessageID = parentID
+		}
 		if historyText != "" {
 			msg.ExtraContent = joinFeishuExtraContent(historyText, msg.ExtraContent)
 			msg.OnAccepted = groupHistoryCtx.onAccepted
