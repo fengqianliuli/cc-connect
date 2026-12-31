@@ -39,3 +39,26 @@ func TestGatewayQuestionIdentity(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestControlRevisionIsolation(t *testing.T) {
+	p := &Platform{gatewayManaged: true, privatePair: true, allowFrom: "ou_p", allowChat: "oc_p", appID: "app"}
+	calls := 0
+	p.SetClarificationHandler(func(chat, user, mid, token, choice string) bool {
+		if token != "op:token" || choice != "stop" {
+			t.Fatal(token, choice)
+		}
+		calls++
+		return true
+	})
+	v := map[string]any{"action": "bsw_control", "revision": "2", "question": "token", "choice": "stop"}
+	ev := &callback.CardActionTriggerEvent{EventV2Base: &larkevent.EventV2Base{Header: &larkevent.EventHeader{AppID: "app"}}, Event: &callback.CardActionTriggerRequest{Operator: &callback.Operator{OpenID: "ou_p"}, Context: &callback.Context{OpenChatID: "oc_p", OpenMessageID: "om_1"}, Action: &callback.CallBackAction{Tag: "button", Value: v}}}
+	p.onCardAction(ev)
+	v["revision"] = "1"
+	p.onCardAction(ev)
+	v["revision"] = "2"
+	v["action"] = "bsw_clarify"
+	p.onCardAction(ev)
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}

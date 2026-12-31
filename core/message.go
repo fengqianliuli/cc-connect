@@ -471,6 +471,7 @@ const (
 	EventError             EventType = "error"              // error occurred
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventUserInputRequest  EventType = "user_input_request" // non-blocking question; answer is a user message
+	EventMCPProgress       EventType = "mcp_progress"
 	EventClarifyScope      EventType = "clarify_scope"
 	EventAnswerPreview     EventType = "answer_preview"
 	EventThinking          EventType = "thinking"     // thinking/processing status

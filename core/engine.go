@@ -6152,6 +6152,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			lastRichCardUpdate = time.Time{}
 			lastRichCardLen = 0
 
+		case EventMCPProgress:
+			if bridge, ok := p.(*BridgePlatform); ok {
+				bridge.sendProgress(replyCtx, "tool", "mcp")
+			}
 		case EventClarifyScope:
 			if bridge, ok := p.(*BridgePlatform); ok {
 				bridge.sendClarification(replyCtx, event.Content)
@@ -6257,6 +6261,14 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		case EventToolUse:
 			if bridge, ok := p.(*BridgePlatform); ok {
 				bridge.reportStage(replyCtx, "lookup")
+				if event.ToolName == "MCP" {
+					name, _, _ := strings.Cut(event.ToolInput, "\n")
+					_, tool, _ := strings.Cut(name, ":")
+					switch tool {
+					case "knowledge", "sql", "codegraph", "status":
+						bridge.sendProgress(replyCtx, "tool", tool)
+					}
+				}
 			}
 			toolCount++
 			if hasRichCard {
@@ -6401,6 +6413,14 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		case EventToolResult:
 			if bridge, ok := p.(*BridgePlatform); ok {
 				bridge.reportStage(replyCtx, "synthesis")
+				switch event.ToolName {
+				case "knowledge", "sql", "codegraph", "status":
+					if event.ToolSuccess != nil && *event.ToolSuccess {
+						bridge.sendProgress(replyCtx, "tool", "complete")
+					} else {
+						bridge.sendProgress(replyCtx, "tool", "failed")
+					}
+				}
 			}
 			if e.display.ToolMessages {
 				result := strings.TrimSpace(event.ToolResult)

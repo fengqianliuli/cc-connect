@@ -1811,6 +1811,9 @@ func (p *Platform) onMessageRecalled(_ context.Context, event *larkim.P2MessageR
 		return nil
 	}
 
+	if p.gatewayManaged && p.tenantOnly != "" && (event.EventV2Base == nil || event.EventV2Base.Header == nil || event.EventV2Base.Header.AppID != p.appID || event.EventV2Base.Header.TenantKey != p.tenantOnly) {
+		return nil
+	}
 	messageID := stringValue(event.Event.MessageId)
 	chatID := stringValue(event.Event.ChatId)
 	if messageID == "" {
@@ -1841,6 +1844,7 @@ func (p *Platform) onMessageRecalled(_ context.Context, event *larkim.P2MessageR
 		Platform:  p.platformName,
 		MessageID: messageID,
 		Recalled:  true,
+		ChatID:    chatID,
 		ReplyCtx:  replyContext{messageID: messageID, chatID: chatID},
 	})
 	return nil

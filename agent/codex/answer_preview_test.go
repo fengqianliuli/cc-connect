@@ -40,3 +40,22 @@ func TestSafeAnswerPreview(t *testing.T) {
 		t.Fatal("lost delta")
 	}
 }
+
+func TestMCPProgressScope(t *testing.T) {
+	s := &appServerSession{ctx: t.Context(), events: make(chan core.Event, 8), mcpItems: map[string]string{"item": "turn"}, currentTurn: "turn"}
+	s.threadID.Store("thread")
+	data := `{"threadId":"thread","turnId":"turn","itemId":"item","message":"sensitive text"}`
+	for _, key := range []string{"thread", "turn", "item"} {
+		s.handleNotification("item/mcpToolCall/progress", []byte(strings.Replace(data, "\""+key+"\"", "\"foreign\"", 1)))
+	}
+	if len(s.events) != 0 {
+		t.Fatal("foreign progress")
+	}
+	s.handleNotification("item/mcpToolCall/progress", []byte(data))
+	if len(s.events) != 1 {
+		t.Fatal("missing progress")
+	}
+	if ev := <-s.events; ev.Type != core.EventMCPProgress || ev.Content != "" {
+		t.Fatal("raw progress exposed")
+	}
+}

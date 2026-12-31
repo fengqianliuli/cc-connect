@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
@@ -25,7 +26,9 @@ func (p *Platform) onClarification(ev *callback.CardActionTriggerEvent) *callbac
 	v := e.Action.Value
 	q, _ := v["question"].(string)
 	choice, _ := v["choice"].(string)
-	if v["action"] != "bsw_clarify" || v["revision"] != "1" || q == "" || choice == "" {
+	if v["action"] == "bsw_control" && v["revision"] == "2" && choice != "" {
+		q = "op:" + q
+	} else if v["action"] != "bsw_clarify" || v["revision"] != "1" || strings.HasPrefix(q, "op:") || q == "" || choice == "" {
 		return nil
 	}
 	user, chat, mid := e.Operator.OpenID, e.Context.OpenChatID, e.Context.OpenMessageID
@@ -41,21 +44,33 @@ func (p *Platform) onClarification(ev *callback.CardActionTriggerEvent) *callbac
 	toast := &callback.Toast{Type: "info", Content: "问题已失效、已回答或不属于当前用户。"}
 	if p.clarificationHandler(chat, user, mid, q, choice) {
 		toast.Content = "已收到选择。"
+		if choice == "other" {
+			toast.Content = "请回复这张卡片，使用字段名=具体值。"
+		}
 	}
 	return &callback.CardActionTriggerResponse{Toast: toast}
 }
 
 // Patch an existing inline message. Values are opaque references, never executable commands.
 func (p *Platform) UpdateQuestion(ctx context.Context, mid, id, text string, choices []string) error {
+	buttons := make([][2]string, 0, len(choices)+2)
+	for i, label := range choices {
+		buttons = append(buttons, [2]string{strconv.Itoa(i + 1), label})
+	}
+	buttons = append(buttons, [2]string{"other", "其他 / 自定义"}, [2]string{"cancel", "取消"})
+	return p.patchActions(ctx, mid, id, text, buttons, "bsw_clarify", "1")
+}
+
+// Keep business controls separate from command and permission callbacks.
+func (p *Platform) UpdateActions(ctx context.Context, mid, id, text string, buttons [][2]string) error {
+	return p.patchActions(ctx, mid, id, text, buttons, "bsw_control", "2")
+}
+func (p *Platform) patchActions(ctx context.Context, mid, id, text string, buttons [][2]string, action, revision string) error {
 	type obj = map[string]any
-	elements := []obj{{"tag": "markdown", "content": text}}
-	for i, label := range append(append([]string{}, choices...), "取消") {
-		choice := strconv.Itoa(i + 1)
-		if i == len(choices) {
-			choice = "cancel"
-		}
-		elements = append(elements, obj{"tag": "button", "type": "default", "text": obj{"tag": "plain_text", "content": label},
-			"behaviors": []obj{{"type": "callback", "value": obj{"action": "bsw_clarify", "question": id, "choice": choice, "revision": "1"}}}})
+	elements := []obj{{"tag": "markdown", "content": sanitizeCardMarkdownForCard(text)}}
+	for _, button := range buttons {
+		elements = append(elements, obj{"tag": "button", "type": "default", "text": obj{"tag": "plain_text", "content": button[1]},
+			"behaviors": []obj{{"type": "callback", "value": obj{"action": action, "question": id, "choice": button[0], "revision": revision}}}})
 	}
 	body, err := json.Marshal(obj{"schema": "2.0", "config": obj{"update_multi": true}, "body": obj{"elements": elements}})
 	if err != nil {

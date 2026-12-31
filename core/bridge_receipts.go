@@ -110,7 +110,7 @@ func (bp *BridgePlatform) sendProgress(target any, stage, content string) {
 		return
 	}
 	a := bp.server.getAdapter(rc.Platform)
-	if a == nil || !a.capabilities["turn_progress"] || (stage == "preview" && !a.capabilities["answer_preview"]) {
+	if a == nil || (stage == "tool" && !a.capabilities["tool_stage_v1"]) || !a.capabilities["turn_progress"] || (stage == "preview" && !a.capabilities["answer_preview"]) {
 		return
 	}
 	if err := bp.server.sendToAdapter(rc.Platform, map[string]any{

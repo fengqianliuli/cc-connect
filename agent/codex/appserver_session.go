@@ -157,6 +157,7 @@ type appServerRequestUserInputAnswer struct {
 // appServerSession owns the stdio JSON-RPC transport and the active thread state.
 type appServerSession struct {
 	preview           answerPreview
+	mcpItems          map[string]string
 	cliBin            string
 	cliExtraArgs      []string
 	url               string
@@ -1305,6 +1306,20 @@ func (s *appServerSession) handleResponse(resp rpcResponseEnvelope) {
 
 func (s *appServerSession) handleNotification(method string, paramsRaw json.RawMessage) {
 	switch method {
+	case "item/mcpToolCall/progress":
+		var ev struct {
+			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
+			ItemID   string `json:"itemId"`
+		}
+		if json.Unmarshal(paramsRaw, &ev) == nil && ev.ThreadID != "" && ev.TurnID != "" && ev.ItemID != "" && s.mcpItems[ev.ItemID] == ev.TurnID && s.acceptsTurnNotification(method, ev.ThreadID, ev.TurnID) {
+			s.stateMu.Lock()
+			active := ev.TurnID == s.currentTurn
+			s.stateMu.Unlock()
+			if active {
+				s.emit(core.Event{Type: core.EventMCPProgress})
+			}
+		}
 	case "item/agentMessage/delta":
 		s.previewDelta(paramsRaw, time.Now())
 	case "turn/started":
@@ -1312,6 +1327,7 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 		var notif turnNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsThreadNotification(method, notif.ThreadID) {
 			s.stateMu.Lock()
+			s.mcpItems = map[string]string{}
 			s.currentTurn = notif.Turn.ID
 			s.pendingMsgs = s.pendingMsgs[:0]
 			s.stateMu.Unlock()
@@ -1321,6 +1337,9 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 	case "item/started":
 		var notif itemNotification
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsTurnNotification(method, notif.ThreadID, notif.TurnID) {
+			if id, ok := notif.Item["id"].(string); ok && notif.Item["type"] == "mcpToolCall" && s.mcpItems != nil {
+				s.mcpItems[id] = notif.TurnID
+			}
 			s.previewItem(notif)
 			s.handleItemStarted(notif.Item)
 		}
@@ -1330,6 +1349,9 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 		if err := json.Unmarshal(paramsRaw, &notif); err == nil && s.acceptsTurnNotification(method, notif.ThreadID, notif.TurnID) {
 			if notif.Item["id"] == s.preview.item {
 				s.preview = answerPreview{}
+			}
+			if id, ok := notif.Item["id"].(string); ok {
+				delete(s.mcpItems, id)
 			}
 			s.handleItemCompleted(notif.Item)
 		}
